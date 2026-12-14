@@ -47,3 +47,30 @@ PYTHONPATH=opendbc opendbc/.venv/bin/python openpilot/tools/car_porting/compass/
 opendbc/.venv/bin/python openpilot/tools/car_porting/compass/informe.py "$cache"
 (cd opendbc && .venv/bin/python -m unittest opendbc.car.fca_giorgio.tests.test_compass -v)
 ```
+
+## Bus 1 y acelerador — segunda revisión
+
+El [manual de servicio para Compass Latitude 2025, sección Lane Departure Warning](https://lemon-manuals.la/Jeep/2025/Compass%20Latitude/Repair%20and%20Diagnosis%20%28Single%20Page%29/Accessories%20%26%20Equipment/Collision%2FAvoidance/Chime%2FBuzzer%2FDriver%20Assist%20%28Service%20Information%29/Description%20And%20Operation/Lane%20Departure%20Warning/Notes/) describe una red CAN privada entre la cámara frontal y el módulo ACC. Es una referencia de otra variante. Los datos del Compass brasileño son compatibles con esa topología. La ruta 6 registra 41.436 ciclos de 0x2C2 frente a 40.938 de 0x200 en unos 1.660 s. El bus contiene grupos con distintas cadencias.
+
+El lector de Chrysler en `opendbc/car/chrysler/radar_interface.py` y el DBC de fusión privada de Pacifica sirvieron para identificar diez pares en el bus 1. La familia 0x2C2 a 0x2D4 lleva posición y la familia 0x2A2 a 0x2B4 lleva movimiento, ambas con paso 2. Se emparejaron 882.238 de 882.260 observaciones por contador y proximidad temporal. Los seis bits superiores del byte 4 de movimiento se comportan como identificador. No se repitió ningún ID positivo dentro de un mismo ciclo válido.
+
+Se comparó la variación de distancia longitudinal con la velocidad relativa media en ventanas de 0,4 s, exigiendo ID estable, distancia positiva y contadores consecutivos. Las ventanas se superponen. En la ruta 6, usar 11 bits para distancia produjo 142 ventanas con diferencias mayores a 100 m/s. Con 12 bits no quedó ninguna. Las escalas provisionales son 0,25 m/s por unidad y 0,063 m por unidad. Para estimarlas se supuso que el grupo predominante de objetos que se acercan a velocidad similar en tramos de velocidad estable está fijo en el entorno. La escala de distancia depende de esa estimación de velocidad.
+
+| Ruta | Ventanas | Correlación | Error absoluto mediano | Escala de velocidad estimada con GPS |
+|---|---:|---:|---:|---:|
+| 4 | 25.104 | 0,9842 | 0,240 m/s | 0,24981 |
+| 6 | 125.407 | 0,9861 | 0,213 m/s | 0,25000 |
+| 8 | 34.282 | 0,9829 | 0,227 m/s | 0,24831 |
+
+La consistencia interna respalda la interpretación de objetos. Faltan una referencia externa de distancia y la validación lateral. En las rutas 6 y 8 ninguna predicción válida del primer vehículo de `modelV2.leadsV3` superó 0,9 de probabilidad. No se usó como referencia de distancia. La identificación de objetos no establece quién manda a la dirección. La configuración de radar de openpilot sigue sin cambios.
+
+### Candidato a pedal del conductor
+
+En bus 0, los 11 bits superiores de los primeros dos bytes de 0x1F0 coinciden a una unidad o menos con el campo ACCEL_PEDAL de 0xFC en 159.465 de 160.931 muestras con estado 0 o 1. En estado 2, 0x1F0 fue positivo en 455 de 15.586 muestras, frente a 15.271 de 0xFC. Con freno registrado, 0x1F0 quedó en cero en las 48.276 muestras alineadas. Se comparó con la siguiente trama dentro de 50 ms. Es compatible con una señal de demanda del conductor, pero también podría estar filtrada por otra ECU. Hace falta una referencia independiente de posición del pedal para distinguirlo. No se modificaron `gasPressed` ni las reglas de Panda.
+
+Para repetir, después de la extracción anterior y con el mismo directorio temporal, ejecutar
+
+```sh
+opendbc/.venv/bin/python openpilot/tools/car_porting/compass/fusion.py "$cache"
+PYTHONPATH=openpilot opendbc/.venv/bin/python -m unittest tools.car_porting.compass.test_fusion
+```
